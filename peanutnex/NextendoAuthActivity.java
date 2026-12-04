@@ -18,6 +18,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -40,6 +44,7 @@ public final class NextendoAuthActivity extends Activity {
     private static final String KEY_ALIAS = "PeanutNexNextendoToken";
     private TextView status;
     private Button login;
+    private volatile ServerSocket callbackServer;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -98,15 +103,35 @@ public final class NextendoAuthActivity extends Activity {
                     .appendQueryParameter("code_challenge", challenge)
                     .appendQueryParameter("code_challenge_method", "S256")
                     .appendQueryParameter("state", state).build();
+            startCallbackListener();
             startActivity(new Intent(Intent.ACTION_VIEW, uri));
             status.setText("Finalize a autorização no navegador e retorne ao Peanut Nex.");
         } catch (Exception e) { status.setText("Não foi possível iniciar o login: " + e.getMessage()); }
     }
 
+    private void startCallbackListener() {
+        new Thread(() -> {
+            try (ServerSocket server = new ServerSocket(47823, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+                callbackServer = server;
+                server.setSoTimeout(180000);
+                try (Socket socket = server.accept()) {
+                    BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+                    String request = reader.readLine();
+                    String line; while ((line = reader.readLine()) != null && !line.isEmpty()) { }
+                    String[] parts = request == null ? new String[0] : request.split(" ");
+                    Uri callback = Uri.parse("http://127.0.0.1:47823" + (parts.length > 1 ? parts[1] : "/callback"));
+                    byte[] response = "<!doctype html><meta charset=utf-8><title>Peanut Nex</title><p>Autorização recebida. Você pode voltar ao Peanut Nex.</p>".getBytes(StandardCharsets.UTF_8);
+                    socket.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " + response.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    socket.getOutputStream().write(response); socket.getOutputStream().flush();
+                    runOnUiThread(() -> handleCallback(callback));
+                }
+            } catch (Exception e) {
+                runOnUiThread(() -> { if (!isFinishing()) status.setText("Não foi possível receber o retorno do navegador: " + e.getMessage()); });
+            } finally { callbackServer = null; }
+        }).start();
+    }
+
     private void handleCallback(Uri uri) {
-        if (!"peanutnex".equals(uri.getScheme()) || !"oauth".equals(uri.getHost()) || !"callback".equals(uri.getPathSegments().isEmpty() ? "" : uri.getPathSegments().get(0))) {
-            // The registered redirect is loopback; the app receives the callback through the matching deep link below.
-        }
         String error = uri.getQueryParameter("error");
         if (error != null) { status.setText("Autorização cancelada ou recusada: " + error); return; }
         String code = uri.getQueryParameter("code");
