@@ -2,7 +2,7 @@ name: Peanut Nex Android test build
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/**']
     paths:
       - '.github/workflows/android-test.yml'
   schedule:
@@ -154,6 +154,11 @@ jobs:
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+
+      - name: Apply Peanut Nex-only OAuth overlay
+        run: |
+          set -euo pipefail
+          python3 peanutnex/apply-overlay.py source
 
       - name: Build Peanut Nex Android APK with native engine
         working-directory: source/android/app
