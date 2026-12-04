@@ -106,10 +106,11 @@ jobs:
         working-directory: source
         run: |
           set -euo pipefail
-          zsh android/ondevice/build.sh "$RUNNER_TEMP/nxpack-work" all
+          zsh peanuts/scripts/ondevice-stage.sh "$RUNNER_TEMP/nxpack-work" all
           test -s "$RUNNER_TEMP/nxpack-work/stage/lib/libnxpack.so"
           test -s "$RUNNER_TEMP/nxpack-work/stage/lib/libdmsh_xlate.so"
           test -s "$RUNNER_TEMP/nxpack-work/stage/lib/libSPIRV-Tools-shared.so"
+          test -s "$RUNNER_TEMP/nxpack-work/stage/python/lib/python3.14/lib-dynload/_nxyaz0.cpython-314-aarch64-linux-android.so"
 
       - name: Upload native engine stage
         uses: actions/upload-artifact@v4
