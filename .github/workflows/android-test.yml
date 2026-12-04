@@ -2,7 +2,7 @@ name: Peanut Nex Android test build
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/**']
     paths:
       - '.github/workflows/android-test.yml'
   schedule:
