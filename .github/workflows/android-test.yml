@@ -1,0 +1,57 @@
+name: Peanut Nextendo Android test build
+
+on:
+  workflow_dispatch:
+    inputs:
+      games:
+        description: "Game title IDs (comma-separated)"
+        required: true
+        default: "0100152000022000,01006A800016E000"
+      source_ref:
+        description: "Peanuts Native source branch/tag"
+        required: true
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout Peanut-Nextendo build workflow
+        uses: actions/checkout@v4
+
+      - name: Checkout Peanuts Native source
+        uses: actions/checkout@v4
+        with:
+          repository: igawa6/peanuts-native
+          ref: ${{ inputs.source_ref }}
+          path: source
+          fetch-depth: 1
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build Peanuts Native Android test APK
+        working-directory: source/android/app
+        env:
+          GAMES: ${{ inputs.games }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace apk -PnxApp=peanuts -PnxGenericHost=true -PnxGames="$GAMES" -PnxVersion=0.1-nextendo-test
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: peanut-nextendo-android-test
+          path: source/android/app/out/*.apk
+          if-no-files-found: error
+          retention-days: 14
