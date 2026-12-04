@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/android-test.yml'
+  schedule:
+    - cron: '15 8 * * *'
   workflow_dispatch:
     inputs:
       games:
@@ -17,10 +19,55 @@ on:
         default: "main"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
+  check-upstream:
+    runs-on: ubuntu-24.04
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+      upstream_sha: ${{ steps.compare.outputs.upstream_sha }}
+    steps:
+      - name: Checkout Peanut Nex repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Check latest upstream commit
+        id: compare
+        shell: bash
+        run: |
+          set -euo pipefail
+          UPSTREAM_SHA="$(git ls-remote https://github.com/igawa6/peanuts-native.git refs/heads/main | cut -f1)"
+          if [ -z "$UPSTREAM_SHA" ]; then
+            echo "Could not read upstream main SHA"
+            exit 1
+          fi
+          PREVIOUS_SHA="$(cat .upstream-main.sha 2>/dev/null || true)"
+          echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+          if [ "$UPSTREAM_SHA" = "$PREVIOUS_SHA" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Upstream unchanged: $UPSTREAM_SHA"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Upstream changed: $PREVIOUS_SHA -> $UPSTREAM_SHA"
+          fi
+
+      - name: Save upstream revision
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          UPSTREAM_SHA: ${{ steps.compare.outputs.upstream_sha }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          printf '%s\n' "$UPSTREAM_SHA" > .upstream-main.sha
+          git add .upstream-main.sha
+          git commit -m "Track Peanuts Native upstream revision"
+          git push
+
   android:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -31,7 +78,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: igawa6/peanuts-native
-          ref: ${{ inputs.source_ref }}
+          ref: ${{ inputs.source_ref || 'main' }}
           path: source
           fetch-depth: 1
 
@@ -56,8 +103,7 @@ jobs:
           GAMES: ${{ inputs.games || '0100152000022000,01006A800016E000' }}
         run: |
           chmod +x ./gradlew
-          # CI compile smoke-test: use the upstream fake pack engine because building
-          # the native on-device packer requires its separate Android/NativeAOT toolchain.
+          # CI compile smoke-test only: fake engine does not launch games.
           ./gradlew --no-daemon --stacktrace apk -PnxApp=peanuts -PnxGenericHost=true -PnxGames="$GAMES" -PnxVersion=0.1-nextendo-test -PnxPackEngine=fake -PnxLabel="Peanut Nex" -PnxAppId=peanutnex
 
       - name: Upload APK
