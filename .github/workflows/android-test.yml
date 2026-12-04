@@ -52,7 +52,9 @@ jobs:
           GAMES: ${{ inputs.games }}
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon --stacktrace apk -PnxApp=peanuts -PnxGenericHost=true -PnxGames="$GAMES" -PnxVersion=0.1-nextendo-test
+          # CI compile smoke-test: use the upstream fake pack engine because building
+          # the native on-device packer requires its separate Android/NativeAOT toolchain.
+          ./gradlew --no-daemon --stacktrace apk -PnxApp=peanuts -PnxGenericHost=true -PnxGames="$GAMES" -PnxVersion=0.1-nextendo-test -PnxPackEngine=fake
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
