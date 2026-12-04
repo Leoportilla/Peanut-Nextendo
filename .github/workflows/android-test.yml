@@ -65,8 +65,62 @@ jobs:
           git commit -m "Track Peanuts Native upstream revision"
           git push
 
-  android:
+  native-stage:
     needs: check-upstream
+    if: needs.check-upstream.outputs.changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Checkout Peanuts Native source
+        uses: actions/checkout@v4
+        with:
+          repository: igawa6/peanuts-native
+          ref: ${{ inputs.source_ref || 'main' }}
+          path: source
+          fetch-depth: 1
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up .NET 10 for the Android shader translator
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh cmake ninja-build clang lld llvm build-essential pkg-config curl unzip zip python3 python3-pip
+
+      - name: Install Android SDK and NDK
+        run: |
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Build Peanuts Native ARM64 on-device engine
+        working-directory: source
+        run: |
+          set -euo pipefail
+          zsh android/ondevice/build.sh "$RUNNER_TEMP/nxpack-work" all
+          test -s "$RUNNER_TEMP/nxpack-work/stage/lib/libnxpack.so"
+          test -s "$RUNNER_TEMP/nxpack-work/stage/lib/libdmsh_xlate.so"
+          test -s "$RUNNER_TEMP/nxpack-work/stage/lib/libSPIRV-Tools-shared.so"
+
+      - name: Upload native engine stage
+        uses: actions/upload-artifact@v4
+        with:
+          name: peanut-nex-native-stage
+          path: ${{ runner.temp }}/nxpack-work/stage/
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    needs: [check-upstream, native-stage]
     if: needs.check-upstream.outputs.changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -82,6 +136,12 @@ jobs:
           path: source
           fetch-depth: 1
 
+      - name: Download native engine stage
+        uses: actions/download-artifact@v4
+        with:
+          name: peanut-nex-native-stage
+          path: ${{ runner.temp }}/nxpack-stage
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -90,26 +150,23 @@ jobs:
 
       - name: Install Android SDK packages
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;35.0.0"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
 
-      - name: Build Peanut Nex Android test APK
+      - name: Build Peanut Nex Android APK with native engine
         working-directory: source/android/app
         env:
           GAMES: ${{ inputs.games || '0100152000022000,01006A800016E000' }}
         run: |
+          set -euo pipefail
           chmod +x ./gradlew
-          # CI compile smoke-test only: fake engine does not launch games.
-          ./gradlew --no-daemon --stacktrace apk -PnxApp=peanuts -PnxGenericHost=true -PnxGames="$GAMES" -PnxVersion=0.1-nextendo-test -PnxPackEngine=fake -PnxLabel="Peanut Nex" -PnxAppId=peanutnex
+          ./gradlew --no-daemon --stacktrace apk -PnxApp=peanuts -PnxGenericHost=true -PnxGames="$GAMES" -PnxVersion=0.2-native-test -PnxPackEngine=native -PnxPackStage="$RUNNER_TEMP/nxpack-stage" -PnxLabel="Peanut Nex" -PnxAppId=peanutnex
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: peanut-nex-android-test
+          name: peanut-nex-android-native-test
           path: source/android/app/out/*.apk
           if-no-files-found: error
           retention-days: 14
