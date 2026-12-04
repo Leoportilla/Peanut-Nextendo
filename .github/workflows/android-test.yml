@@ -2,9 +2,11 @@ name: Peanut Nex Android test build
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/**']
     paths:
       - '.github/workflows/android-test.yml'
+      - 'overlay/**'
+      - 'scripts/**'
   schedule:
     - cron: '15 8 * * *'
   workflow_dispatch:
@@ -31,7 +33,7 @@ jobs:
       - name: Checkout Peanut Nex repository
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.ref_name }}
 
       - name: Check latest upstream commit
         id: compare
@@ -54,13 +56,13 @@ jobs:
           fi
 
       - name: Save upstream revision
-        if: steps.compare.outputs.changed == 'true'
+        if: steps.compare.outputs.changed == 'true' && github.ref_name == 'main'
         env:
           UPSTREAM_SHA: ${{ steps.compare.outputs.upstream_sha }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          printf '%s\n' "$UPSTREAM_SHA" > .upstream-main.sha
+          printf '%s\\n' "$UPSTREAM_SHA" > .upstream-main.sha
           git add .upstream-main.sha
           git commit -m "Track Peanuts Native upstream revision"
           git push
@@ -128,6 +130,8 @@ jobs:
     steps:
       - name: Checkout Peanut-Nextendo build workflow
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
 
       - name: Checkout Peanuts Native source
         uses: actions/checkout@v4
@@ -136,6 +140,11 @@ jobs:
           ref: ${{ inputs.source_ref || 'main' }}
           path: source
           fetch-depth: 1
+
+      - name: Apply Peanut Nex overlays
+        run: |
+          set -euo pipefail
+          python3 scripts/apply-nextendo-overlay.py source
 
       - name: Download native engine stage
         uses: actions/download-artifact@v4
@@ -162,12 +171,12 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x ./gradlew
-          ./gradlew --no-daemon --stacktrace apk -PnxApp=peanuts -PnxGenericHost=true -PnxGames="$GAMES" -PnxVersion=0.2-native-test -PnxPackEngine=native -PnxPackStage="$RUNNER_TEMP/nxpack-stage" -PnxLabel="Peanut Nex" -PnxAppId=peanutnex
+          ./gradlew --no-daemon --stacktrace apk -PnxApp=peanuts -PnxGenericHost=true -PnxGames="$GAMES" -PnxVersion=0.3-nextendo-login -PnxPackEngine=native -PnxPackStage="$RUNNER_TEMP/nxpack-stage" -PnxLabel="Peanut Nex" -PnxAppId=peanutnex
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: peanut-nex-android-native-test
+          name: peanut-nex-android-nextendo-login
           path: source/android/app/out/*.apk
           if-no-files-found: error
           retention-days: 14
