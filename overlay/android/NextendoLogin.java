@@ -22,6 +22,8 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.KeyFactory;
+import java.security.KeyPairGenerator;
+import java.security.KeyPair;
 import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.spec.PKCS8EncodedKeySpec;
@@ -157,16 +159,24 @@ final class NextendoLogin {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.DECRYPT_MODE, key(), new javax.crypto.spec.GCMParameterSpec(128, iv));
         return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
     }
-    // Creates the BAAS id_token expected by Nintendo services. The official Nextendo
-    // RSA private key is provisioned as an app-private PKCS#8 PEM file; never use a
-    // generated/local key because the server and some games verify its public key.
+    // Mirrors Ryujinx-Nextendo's BAAS signing behavior: use a provisioned key when
+    // present, otherwise create a throwaway RSA key. The throwaway key is sufficient
+    // for the standard NEX flow; titles that locally verify the published BAAS key
+    // (notably Splatoon 2) still need the matching official key.
     static void writeBaasIdToken(Context context, String installedVersion, String programId) throws Exception {
         File keyFile = new File(context.getFilesDir(), "nextendo_baas.pem");
-        if (!keyFile.isFile()) throw new Exception("Missing official Nextendo BAAS signing key (nextendo_baas.pem).");
-        String pem = new String(java.nio.file.Files.readAllBytes(keyFile.toPath()), StandardCharsets.UTF_8)
-                .replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "").replaceAll("\\s", "");
-        byte[] der = Base64.decode(pem, Base64.DEFAULT);
-        PrivateKey privateKey = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(der));
+        PrivateKey privateKey;
+        if (keyFile.isFile()) {
+            String pem = new String(java.nio.file.Files.readAllBytes(keyFile.toPath()), StandardCharsets.UTF_8)
+                    .replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "").replaceAll("\\s", "");
+            byte[] der = Base64.decode(pem, Base64.DEFAULT);
+            privateKey = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(der));
+        } else {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048, new SecureRandom());
+            KeyPair pair = generator.generateKeyPair();
+            privateKey = pair.getPrivate();
+        }
         JSONObject header = new JSONObject().put("alg", "RS256").put("kid", "nextendo-baas-key-1").put("typ", "JWT");
         byte[] a = new byte[16], b = new byte[16], d = new byte[16], sub = new byte[16];
         SecureRandom random = new SecureRandom(); random.nextBytes(a); random.nextBytes(b); random.nextBytes(d); random.nextBytes(sub);
