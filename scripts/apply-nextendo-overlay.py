@@ -59,4 +59,17 @@ if "Refresh the Settings page after the Nextendo OAuth callback" not in content:
 
 activity.write_text(content)
 
+# Pass the app-private Nextendo account bridge into the native game process.
+game_activity = source / "android/app/src/main/java/dev/nxnative/android/GameActivity.java"
+game_content = game_activity.read_text()
+launch_anchor = '            String[] args = {"nxhost", packDir.getPath()};'
+launch_replacement = '''            env.add("DM_NEXTENDO_ACCOUNT_FILE=" + new File(getFilesDir(), "nextendo_account.txt").getPath());
+            env.add("DM_NEXTENDO_BAAS_KEY_FILE=" + new File(getFilesDir(), "nextendo_baas.pem").getPath());
+            String[] args = {"nxhost", packDir.getPath()};'''
+if "DM_NEXTENDO_ACCOUNT_FILE=" not in game_content:
+    if launch_anchor not in game_content:
+        raise SystemExit("Could not find Native.start() environment insertion point in GameActivity.java")
+    game_content = game_content.replace(launch_anchor, launch_replacement, 1)
+    game_activity.write_text(game_content)
+
 print("Peanut Nex Nextendo login overlay applied.")
