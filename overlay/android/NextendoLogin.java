@@ -20,6 +20,11 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.security.KeyFactory;
+import java.security.PrivateKey;
+import java.security.Signature;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.util.UUID;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 
@@ -151,6 +156,37 @@ final class NextendoLogin {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.DECRYPT_MODE, key(), new javax.crypto.spec.GCMParameterSpec(128, iv));
         return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
     }
+    // Creates the BAAS id_token expected by Nintendo services. The official Nextendo
+    // RSA private key is provisioned as an app-private PKCS#8 PEM file; never use a
+    // generated/local key because the server and some games verify its public key.
+    static void writeBaasIdToken(Context context, String installedVersion, String programId) throws Exception {
+        File keyFile = new File(context.getFilesDir(), "nextendo_baas.pem");
+        if (!keyFile.isFile()) throw new Exception("Missing official Nextendo BAAS signing key (nextendo_baas.pem).");
+        String pem = new String(java.nio.file.Files.readAllBytes(keyFile.toPath()), StandardCharsets.UTF_8)
+                .replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "").replaceAll("\\s", "");
+        byte[] der = Base64.decode(pem, Base64.DEFAULT);
+        PrivateKey privateKey = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(der));
+        JSONObject header = new JSONObject().put("alg", "RS256").put("kid", "nextendo-baas-key-1").put("typ", "JWT");
+        byte[] a = new byte[16], b = new byte[16], d = new byte[16], sub = new byte[16];
+        SecureRandom random = new SecureRandom(); random.nextBytes(a); random.nextBytes(b); random.nextBytes(d); random.nextBytes(sub);
+        android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String nex = decrypt(prefs.getString("nex_token", ""));
+        if (nex.isEmpty()) throw new Exception("Nextendo NEX token is unavailable.");
+        JSONObject claims = new JSONObject()
+                .put("jku", "https://e0d67c509fb203858ebcb2fe3f88c2aa.baas.nintendo.com/1.0.0/certificates")
+                .put("jti", UUID.randomUUID().toString()).put("di", hex(a)).put("sn", "XAW10000000000")
+                .put("bs:did", hex(b)).put("hm", true).put("nnex", nex)
+                .put("iss", "https://e0d67c509fb203858ebcb2fe3f88c2aa.baas.nintendo.com")
+                .put("aud", "ed9e2f05d286f7b8").put("sub", hex(sub))
+                .put("iat", System.currentTimeMillis() / 1000L).put("exp", System.currentTimeMillis() / 1000L + 10800L);
+        if (installedVersion != null && !installedVersion.isEmpty()) claims.put("tv", installedVersion);
+        if (programId != null && (programId.equalsIgnoreCase("0100A3D008C5C000") || programId.equalsIgnoreCase("0100559011740000"))) claims.put("app_id", programId.toUpperCase(java.util.Locale.ROOT));
+        String unsigned = b64url(header.toString().getBytes(StandardCharsets.UTF_8)) + "." + b64url(claims.toString().getBytes(StandardCharsets.UTF_8));
+        Signature signer = Signature.getInstance("SHA256withRSA"); signer.initSign(privateKey); signer.update(unsigned.getBytes(StandardCharsets.US_ASCII));
+        String jwt = unsigned + "." + b64url(signer.sign());
+        try (FileOutputStream out = context.openFileOutput("nextendo_id_token.txt", Context.MODE_PRIVATE)) { out.write(jwt.getBytes(StandardCharsets.US_ASCII)); out.flush(); out.getFD().sync(); }
+    }
+    private static String hex(byte[] bytes) { StringBuilder s = new StringBuilder(); for (byte v : bytes) s.append(String.format(java.util.Locale.ROOT, "%02x", v & 255)); return s.toString(); }
     private static JSONObject postForm(String endpoint, String... pairs) throws Exception {
         StringBuilder body = new StringBuilder();
         for (int i = 0; i < pairs.length; i += 2) {
