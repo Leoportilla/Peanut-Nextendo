@@ -9,6 +9,25 @@ package = main / "java/dev/nxnative/android"
 package.mkdir(parents=True, exist_ok=True)
 
 (package / "NextendoLogin.java").write_bytes((repo / "overlay/android/NextendoLogin.java").read_bytes())
+(package / "NextendoCallbackActivity.java").write_bytes((repo / "overlay/android/NextendoCallbackActivity.java").read_bytes())
+
+manifest = main / "AndroidManifest.xml"
+manifest_text = manifest.read_text()
+callback_activity = '''        <activity android:name=".NextendoCallbackActivity" android:exported="true" android:launchMode="singleTop" android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="peanutnex" android:host="oauth" android:path="/callback" />
+            </intent-filter>
+        </activity>
+'''
+if "NextendoCallbackActivity" not in manifest_text:
+    marker = '    </application>'
+    if marker not in manifest_text:
+        raise SystemExit("Could not find application end in AndroidManifest.xml")
+    manifest_text = manifest_text.replace(marker, callback_activity + marker, 1)
+    manifest.write_text(manifest_text)
 
 activity = package / "MainActivity.java"
 content = activity.read_text()
