@@ -35,13 +35,27 @@ anchor = '        Ui.add(content, Ui.section(this, "Display"), Ui.SECTION_GAP);'
 addition = '''        Ui.add(content, Ui.section(this, "Nextendo Online"), Ui.SECTION_GAP);
         LinearLayout nextendo = settingsCard(content);
         nextendo.addView(new Ui.Setting(this, "🌐", "Nextendo account", v -> NextendoLogin.start(this))
-                .value(NextendoLogin.status(this) + " · Sign in to connect online features").chevron(this).view);
+                .value(NextendoLogin.status(this)).chevron(this).view);
 
 '''
 if "Nextendo account" not in content:
     if anchor not in content:
         raise SystemExit("Could not find Settings insertion point in MainActivity.java")
     content = content.replace(anchor, addition + anchor, 1)
-    activity.write_text(content)
+
+resume_anchor = '''    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;'''
+resume_replacement = '''    @Override protected void onResume() {
+        super.onResume();
+        // Refresh the Settings page after the Nextendo OAuth callback saves the account.
+        if (settingsPage && settingsGame == null && !advancedOpen) build();
+        resumed = true;'''
+if "Refresh the Settings page after the Nextendo OAuth callback" not in content:
+    if resume_anchor not in content:
+        raise SystemExit("Could not find MainActivity.onResume() insertion point")
+    content = content.replace(resume_anchor, resume_replacement, 1)
+
+activity.write_text(content)
 
 print("Peanut Nex Nextendo login overlay applied.")
