@@ -48,6 +48,7 @@ resume_anchor = '''    @Override protected void onResume() {
         resumed = true;'''
 resume_replacement = '''    @Override protected void onResume() {
         super.onResume();
+        NextendoLogin.maintain(this);
         // Refresh the Settings page after the Nextendo OAuth callback saves the account.
         if (settingsPage && settingsGame == null && !advancedOpen) build();
         resumed = true;'''
