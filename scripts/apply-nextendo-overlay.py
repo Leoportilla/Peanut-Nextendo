@@ -63,8 +63,13 @@ activity.write_text(content)
 game_activity = source / "android/app/src/main/java/dev/nxnative/android/GameActivity.java"
 game_content = game_activity.read_text()
 launch_anchor = '            String[] args = {"nxhost", packDir.getPath()};'
-launch_replacement = '''            env.add("DM_NEXTENDO_ACCOUNT_FILE=" + new File(getFilesDir(), "nextendo_account.txt").getPath());
-            env.add("DM_NEXTENDO_BAAS_KEY_FILE=" + new File(getFilesDir(), "nextendo_baas.pem").getPath());
+launch_replacement = '''            try {
+                NextendoLogin.writeBaasIdToken(this, pack.version, id);
+            } catch (Exception nextendoTokenError) {
+                Native.note("[Nextendo] BAAS id_token not ready; online account login unavailable: " + nextendoTokenError.getMessage());
+            }
+            env.add("DM_NEXTENDO_ACCOUNT_FILE=" + new File(getFilesDir(), "nextendo_account.txt").getPath());
+            env.add("DM_NEXTENDO_ID_TOKEN_FILE=" + new File(getFilesDir(), "nextendo_id_token.txt").getPath());
             String[] args = {"nxhost", packDir.getPath()};'''
 if "DM_NEXTENDO_ACCOUNT_FILE=" not in game_content:
     if launch_anchor not in game_content:
