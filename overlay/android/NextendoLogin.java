@@ -13,6 +13,7 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -96,6 +97,7 @@ final class NextendoLogin {
                 String refresh = oauth.optString("refresh_token", "");
                 JSONObject nex = getJson(NEX_URL, access);
                 String nexToken = nex.getString("nex_token");
+                persistGameAccount(context, nex);
 
                 android.content.SharedPreferences.Editor edit = prefs.edit()
                         .putString("access_token", encrypt(access)).putString("nex_token", encrypt(nexToken))
@@ -112,6 +114,43 @@ final class NextendoLogin {
         }, "PeanutNex-Nextendo-OAuth").start();
     }
 
+    private static void persistGameAccount(Context context, JSONObject nex) throws Exception {
+        long pid = nex.optLong("pid", 0);
+        String username = clean(nex.optString("username", ""));
+        String friendCode = clean(nex.optString("friend_code", ""));
+        String token = clean(nex.getString("nex_token"));
+        if (pid <= 0 || token.isEmpty()) throw new Exception("Nextendo did not return a valid game identity.");
+        String data = "pid=" + pid + "\nusername=" + username + "\nfriend_code=" + friendCode + "\nnex_token=" + token + "\n";
+        try (FileOutputStream out = context.openFileOutput("nextendo_account.txt", Context.MODE_PRIVATE)) { out.write(data.getBytes(StandardCharsets.UTF_8)); out.flush(); out.getFD().sync(); }
+    }
+    private static String clean(String value) { return value == null ? "" : value.replace("\n", "").replace("\r", "").replace("=", ""); }
+    static void maintain(Context context) {
+        new Thread(() -> {
+            try {
+                android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                String savedRefresh = prefs.getString("refresh_token", ""); if (savedRefresh.isEmpty()) return;
+                long now = System.currentTimeMillis(); String access = decrypt(prefs.getString("access_token", ""));
+                if (prefs.getLong("access_expires_at", 0) <= now + 120000) {
+                    JSONObject renewed = postForm(TOKEN_URL, "grant_type", "refresh_token", "client_id", CLIENT_ID, "refresh_token", decrypt(savedRefresh));
+                    access = renewed.getString("access_token"); String rotated = renewed.optString("refresh_token", "");
+                    android.content.SharedPreferences.Editor e = prefs.edit().putString("access_token", encrypt(access)).putLong("access_expires_at", now + renewed.optLong("expires_in", 3600) * 1000L);
+                    if (!rotated.isEmpty()) e.putString("refresh_token", encrypt(rotated));
+                    if (!e.commit()) throw new Exception("Could not save refreshed Nextendo session.");
+                }
+                if (prefs.getLong("nex_expires_at", 0) <= now + 120000) {
+                    JSONObject nex = getJson(NEX_URL, access); String token = nex.getString("nex_token"); persistGameAccount(context, nex);
+                    if (!prefs.edit().putString("nex_token", encrypt(token)).putLong("nex_expires_at", now + nex.optLong("expires_in", 86400) * 1000L).commit()) throw new Exception("Could not save refreshed game token.");
+                }
+            } catch (Exception e) { android.util.Log.e("PeanutNex", "Nextendo session renewal failed", e); }
+        }, "PeanutNex-Nextendo-Renew").start();
+    }
+    private static String decrypt(String stored) throws Exception {
+        if (stored == null || stored.isEmpty()) return ""; int split = stored.indexOf(':');
+        if (split <= 0) throw new Exception("Stored Nextendo credential is invalid.");
+        byte[] iv = Base64.decode(stored.substring(0, split), Base64.NO_WRAP); byte[] encrypted = Base64.decode(stored.substring(split + 1), Base64.NO_WRAP);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.DECRYPT_MODE, key(), new javax.crypto.spec.GCMParameterSpec(128, iv));
+        return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
+    }
     private static JSONObject postForm(String endpoint, String... pairs) throws Exception {
         StringBuilder body = new StringBuilder();
         for (int i = 0; i < pairs.length; i += 2) {
