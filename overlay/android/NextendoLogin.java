@@ -70,14 +70,15 @@ final class NextendoLogin {
                     Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
             String state = UUID.randomUUID().toString();
 
-            // Nextendo accepts any port for a 127.0.0.1 loopback redirect. Bind port 0
-            // so Android assigns a free port instead of colliding with a stale listener.
+            // The redirect URI must match the exact URI registered in the Nextendo
+            // developer application. Keep the registered loopback port; a random port
+            // lets authorization succeed in the browser but sends the callback elsewhere.
             server = new ServerSocket();
             server.setReuseAddress(false);
-            server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 1);
+            server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 47823), 1);
             server.setSoTimeout(180000);
             final ServerSocket listeningServer = server;
-            final String redirectUri = LOOPBACK + ":" + server.getLocalPort() + "/callback";
+            final String redirectUri = LOOPBACK + ":47823/callback";
             synchronized (LOCK) {
                 callbackServer = server;
             }
