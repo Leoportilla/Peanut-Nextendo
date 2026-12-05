@@ -39,12 +39,18 @@ final class NextendoLogin {
     private NextendoLogin() {}
 
     static String status(Context c) {
-        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).contains("nex_token")
-                ? "Connected · Nextendo online ready" : "Not connected · Sign in to connect online features";
+        android.content.SharedPreferences prefs = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        return prefs.contains("nex_token")
+                ? "Connected · Nextendo account authorized" : "Not connected · Tap to sign in";
     }
 
     static void start(Activity activity) {
         try {
+            android.content.SharedPreferences saved = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (saved.contains("nex_token")) {
+                android.widget.Toast.makeText(activity, "Already connected to Nextendo.", android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
             byte[] bytes = new byte[32];
             new SecureRandom().nextBytes(bytes);
             String verifier = b64url(bytes);
