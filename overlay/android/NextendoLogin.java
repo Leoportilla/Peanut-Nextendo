@@ -1,0 +1,207 @@
+package dev.nxnative.android;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
+
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+
+final class NextendoLogin {
+    static final String CLIENT_ID = "nxc_tyoR3Ige6Igh";
+    static final String REDIRECT_URI = "peanutnex://oauth/callback";
+    private static final String AUTH_URL = "https://nextendo.network/api/oauth/authorize";
+    private static final String TOKEN_URL = "https://nextendo.network/api/oauth/token";
+    private static final String NEX_URL = "https://nextendo.network/api/nex-token";
+    private static final String PREFS = "nextendo_oauth";
+    private static final String KEY_ALIAS = "peanutnex_nextendo";
+    private static final String SCOPES = "identity friends presence game.matchmaking";
+
+    private NextendoLogin() {}
+
+    static String status(Context c) {
+        android.content.SharedPreferences prefs = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        return prefs.contains("nex_token")
+                ? "Connected · Nextendo account authorized" : "Not connected · Tap to sign in";
+    }
+
+    static void start(Activity activity) {
+        try {
+            android.content.SharedPreferences saved = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (saved.contains("nex_token")) {
+                android.widget.Toast.makeText(activity, "Already connected to Nextendo.", android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            byte[] bytes = new byte[32];
+            new SecureRandom().nextBytes(bytes);
+            String verifier = b64url(bytes);
+            String challenge = b64url(MessageDigest.getInstance("SHA-256")
+                    .digest(verifier.getBytes(StandardCharsets.US_ASCII)));
+            byte[] stateBytes = new byte[24];
+            new SecureRandom().nextBytes(stateBytes);
+            String state = b64url(stateBytes);
+            activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString("pending_verifier", verifier).putString("pending_state", state).commit();
+
+            Uri auth = Uri.parse(AUTH_URL).buildUpon()
+                    .appendQueryParameter("client_id", CLIENT_ID)
+                    .appendQueryParameter("response_type", "code")
+                    .appendQueryParameter("redirect_uri", REDIRECT_URI)
+                    .appendQueryParameter("code_challenge", challenge)
+                    .appendQueryParameter("code_challenge_method", "S256")
+                    .appendQueryParameter("scope", SCOPES)
+                    .appendQueryParameter("state", state).build();
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, auth));
+        } catch (Exception e) {
+            android.widget.Toast.makeText(activity, "Could not start Nextendo login: " + message(e), android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    static void callback(Context context, Uri uri, java.util.function.Consumer<String> done) {
+        new Thread(() -> {
+            try {
+                android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                String expectedState = prefs.getString("pending_state", null);
+                String verifier = prefs.getString("pending_verifier", null);
+                String state = uri.getQueryParameter("state");
+                String code = uri.getQueryParameter("code");
+                String error = uri.getQueryParameter("error");
+                if (error != null) throw new Exception("Authorization refused: " + error);
+                if (expectedState == null || verifier == null || code == null || state == null
+                        || !MessageDigest.isEqual(expectedState.getBytes(StandardCharsets.UTF_8), state.getBytes(StandardCharsets.UTF_8)))
+                    throw new Exception("Invalid or expired OAuth callback. Please sign in again.");
+
+                JSONObject oauth = postForm(TOKEN_URL, "grant_type", "authorization_code",
+                        "client_id", CLIENT_ID, "code", code, "redirect_uri", REDIRECT_URI, "code_verifier", verifier);
+                String access = oauth.getString("access_token");
+                String refresh = oauth.optString("refresh_token", "");
+                JSONObject nex = getJson(NEX_URL, access);
+                String nexToken = nex.getString("nex_token");
+                persistGameAccount(context, nex);
+
+                android.content.SharedPreferences.Editor edit = prefs.edit()
+                        .putString("access_token", encrypt(access)).putString("nex_token", encrypt(nexToken))
+                        .putLong("access_expires_at", System.currentTimeMillis() + oauth.optLong("expires_in", 3600) * 1000L)
+                        .putLong("nex_expires_at", System.currentTimeMillis() + nex.optLong("expires_in", 86400) * 1000L)
+                        .remove("pending_state").remove("pending_verifier");
+                if (!refresh.isEmpty()) edit.putString("refresh_token", encrypt(refresh));
+                if (!edit.commit()) throw new Exception("Could not securely save Nextendo credentials.");
+                done.accept("Connected to Nextendo. Game login token is ready.");
+            } catch (Exception e) {
+                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("pending_state").remove("pending_verifier").apply();
+                done.accept("Nextendo connection failed: " + message(e));
+            }
+        }, "PeanutNex-Nextendo-OAuth").start();
+    }
+
+    private static void persistGameAccount(Context context, JSONObject nex) throws Exception {
+        long pid = nex.optLong("pid", 0);
+        String username = clean(nex.optString("username", ""));
+        String friendCode = clean(nex.optString("friend_code", ""));
+        String token = clean(nex.getString("nex_token"));
+        if (pid <= 0 || token.isEmpty()) throw new Exception("Nextendo did not return a valid game identity.");
+        String data = "pid=" + pid + "\nusername=" + username + "\nfriend_code=" + friendCode + "\nnex_token=" + token + "\n";
+        try (FileOutputStream out = context.openFileOutput("nextendo_account.txt", Context.MODE_PRIVATE)) { out.write(data.getBytes(StandardCharsets.UTF_8)); out.flush(); out.getFD().sync(); }
+    }
+    private static String clean(String value) { return value == null ? "" : value.replace("\n", "").replace("\r", "").replace("=", ""); }
+    static void maintain(Context context) {
+        new Thread(() -> {
+            try {
+                android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                String savedRefresh = prefs.getString("refresh_token", ""); if (savedRefresh.isEmpty()) return;
+                long now = System.currentTimeMillis(); String access = decrypt(prefs.getString("access_token", ""));
+                if (prefs.getLong("access_expires_at", 0) <= now + 120000) {
+                    JSONObject renewed = postForm(TOKEN_URL, "grant_type", "refresh_token", "client_id", CLIENT_ID, "refresh_token", decrypt(savedRefresh));
+                    access = renewed.getString("access_token"); String rotated = renewed.optString("refresh_token", "");
+                    android.content.SharedPreferences.Editor e = prefs.edit().putString("access_token", encrypt(access)).putLong("access_expires_at", now + renewed.optLong("expires_in", 3600) * 1000L);
+                    if (!rotated.isEmpty()) e.putString("refresh_token", encrypt(rotated));
+                    if (!e.commit()) throw new Exception("Could not save refreshed Nextendo session.");
+                }
+                if (prefs.getLong("nex_expires_at", 0) <= now + 120000) {
+                    JSONObject nex = getJson(NEX_URL, access); String token = nex.getString("nex_token"); persistGameAccount(context, nex);
+                    if (!prefs.edit().putString("nex_token", encrypt(token)).putLong("nex_expires_at", now + nex.optLong("expires_in", 86400) * 1000L).commit()) throw new Exception("Could not save refreshed game token.");
+                }
+            } catch (Exception e) { android.util.Log.e("PeanutNex", "Nextendo session renewal failed", e); }
+        }, "PeanutNex-Nextendo-Renew").start();
+    }
+    private static String decrypt(String stored) throws Exception {
+        if (stored == null || stored.isEmpty()) return ""; int split = stored.indexOf(':');
+        if (split <= 0) throw new Exception("Stored Nextendo credential is invalid.");
+        byte[] iv = Base64.decode(stored.substring(0, split), Base64.NO_WRAP); byte[] encrypted = Base64.decode(stored.substring(split + 1), Base64.NO_WRAP);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.DECRYPT_MODE, key(), new javax.crypto.spec.GCMParameterSpec(128, iv));
+        return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
+    }
+    private static JSONObject postForm(String endpoint, String... pairs) throws Exception {
+        StringBuilder body = new StringBuilder();
+        for (int i = 0; i < pairs.length; i += 2) {
+            if (body.length() > 0) body.append('&');
+            body.append(enc(pairs[i])).append('=').append(enc(pairs[i + 1]));
+        }
+        HttpURLConnection c = (HttpURLConnection) new URL(endpoint).openConnection();
+        c.setRequestMethod("POST"); c.setConnectTimeout(15000); c.setReadTimeout(20000); c.setDoOutput(true);
+        c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded"); c.setRequestProperty("Accept", "application/json");
+        byte[] data = body.toString().getBytes(StandardCharsets.UTF_8); c.setFixedLengthStreamingMode(data.length);
+        try (OutputStream out = c.getOutputStream()) { out.write(data); }
+        return readJson(c);
+    }
+
+    private static JSONObject getJson(String endpoint, String access) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(endpoint).openConnection();
+        c.setRequestMethod("GET"); c.setConnectTimeout(15000); c.setReadTimeout(20000);
+        c.setRequestProperty("Authorization", "Bearer " + access); c.setRequestProperty("Accept", "application/json");
+        return readJson(c);
+    }
+
+    private static JSONObject readJson(HttpURLConnection c) throws Exception {
+        int code = c.getResponseCode();
+        InputStream in = code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream();
+        StringBuilder text = new StringBuilder();
+        if (in != null) try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            String line; while ((line = r.readLine()) != null) text.append(line);
+        }
+        c.disconnect();
+        JSONObject json = new JSONObject(text.toString());
+        if (code < 200 || code >= 300)
+            throw new Exception(json.optString("error_description", json.optString("message", json.optString("error", "HTTP " + code))));
+        return json;
+    }
+
+    private static SecretKey key() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore"); ks.load(null);
+        if (ks.containsAlias(KEY_ALIAS)) return ((KeyStore.SecretKeyEntry) ks.getEntry(KEY_ALIAS, null)).getSecretKey();
+        KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        kg.init(new KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
+        return kg.generateKey();
+    }
+
+    private static String encrypt(String value) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, key());
+        return Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP) + ":"
+                + Base64.encodeToString(cipher.doFinal(value.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
+    }
+
+    private static String b64url(byte[] b) { return Base64.encodeToString(b, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING); }
+    private static String enc(String s) throws Exception { return URLEncoder.encode(s, "UTF-8"); }
+    private static String message(Exception e) { return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(); }
+}
